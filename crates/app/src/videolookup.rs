@@ -596,6 +596,16 @@ fn settle(
     }
 }
 
+/// The host of an address, for a log line ("www.youtube.com"): the address itself when it has none.
+fn host_of(address: &str) -> &str {
+    address
+        .split("//")
+        .nth(1)
+        .and_then(|rest| rest.split(['/', '?', '#']).next())
+        .filter(|host| !host.is_empty())
+        .unwrap_or(address)
+}
+
 /// Run `job` with yt-dlp `exe` on a thread of its own, as the Download video window looks a
 /// video up (`rt`: a plain file's size from its server, and an HLS stream's playlists): its
 /// state written when yt-dlp answers (within its 90 s, twice that without the cookies), or
@@ -631,6 +641,20 @@ pub fn run(job: Job, exe: PathBuf, rt: tokio::runtime::Handle) -> std::io::Resul
             settle(&found, &info, merge, &rt, fast, || {
                 crate::videodlg::look_up_kept(&exe, &address, &browser, &rt)
             });
+            // Said in the log too (a bad look-up leaves the window with its reason and nothing
+            // else to read later): the address, and what yt-dlp or MDM's own reading answered.
+            match &*lock(&found) {
+                Found::Failed(e) => {
+                    tracing::warn!("video look-up on {}: failed: {e}", host_of(&address))
+                }
+                Found::Video(_, choices) => tracing::info!(
+                    "video look-up on {}: {} choices",
+                    host_of(&address),
+                    choices.len()
+                ),
+                Found::List => tracing::info!("video look-up on {}: a list", host_of(&address)),
+                Found::Looking => {}
+            }
             drop(running);
         })?;
     Ok(())

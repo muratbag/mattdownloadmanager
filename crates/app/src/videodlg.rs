@@ -1642,7 +1642,7 @@ pub(crate) fn lookup_error(
         return if lower.contains("could not copy chrome cookie database") {
             // i18n: the Download video window: yt-dlp couldn't read the cookies of the browser chosen in Options (Chrome, Edge...), which holds them while it runs; {browser} = its name
             named(
-                "yt-dlp can't read {browser}'s cookies while {browser} is open. Close {browser} and look the page up again, or choose Firefox in Options → Sites Logins.",
+                "yt-dlp can't read {browser}'s cookies while {browser} is open. Close {browser} and look the page up again; if it still can't (Chrome 127 and later lock their cookies to themselves), use the Download video button over the video in {browser}, or sign in to the site in Firefox and choose Firefox in Options → Sites Logins.",
             )
         } else if lower.contains("could not find") {
             // i18n: the Download video window: the browser chosen in Options has no cookies on this computer (not installed, or another profile); {browser} = its name
@@ -1686,6 +1686,20 @@ pub(crate) fn lookup_error(
         } else {
             // i18n: the Download video window: the site's bot check (Cloudflare) turned yt-dlp away and no browser cookies were used
             "The site's bot check (Cloudflare) refused yt-dlp. If the page opens in your browser, choose that browser in Options → Sites Logins → Cookies for video sites and look the page up again, or use the Download video button over the video."
+        }
+    } else if lower.contains("not a bot") {
+        if store.is_some() {
+            // i18n: the Download video window: YouTube's bot check refused the look-up although yt-dlp had the cookies of the browser chosen in Options; {browser} = its name
+            return named(
+                "YouTube's bot check refused the look-up, even with {browser}'s cookies. Sign in to YouTube in {browser}, then use the Download video button over the video in {browser}.",
+            );
+        }
+        if sent {
+            // i18n: the Download video window: YouTube's bot check refused the look-up although the browser's extension passed the page's cookies
+            "YouTube's bot check refused the look-up, even with your browser's cookies for this page. Sign in to YouTube in that browser, open the video and use the Download video button over it; if it keeps failing, sign in to YouTube in Firefox and choose Firefox in Options → Sites Logins → Cookies for video sites (Chrome 127 and later lock their cookies to themselves)."
+        } else {
+            // i18n: the Download video window: YouTube's own "confirm you're not a bot" check turned the look-up away (seen on VPNs and shared networks)
+            "YouTube's bot check refused the look-up: it happens on VPNs and shared networks. Use the Download video button over the video in your browser (the extension passes that page's sign-in), or sign in to YouTube in Firefox and choose Firefox in Options → Sites Logins → Cookies for video sites (Chrome 127 and later lock their cookies to themselves)."
         }
     } else if mdm_tools::proc::untrusted_certificate(e) {
         // i18n: the Download video window: the site's certificate is trusted neither by yt-dlp nor by the computer (asked again with the computer's certificates, #955); usually an antivirus or a proxy that reads secure (HTTPS) connections signs sites with a certificate of its own
@@ -1826,6 +1840,26 @@ mod tests {
         );
     }
 
+    /// YouTube's "confirm you're not a bot" check says the two fixes that work, and why Chrome's
+    /// cookies can't be read (the app-bound encryption of Chrome 127 and later).
+    #[test]
+    fn youtubes_bot_check_names_the_two_fixes() {
+        let check = "yt-dlp failed: [youtube] kf5USsE6Xq8: Sign in to confirm you're not a bot. This helps protect our community. Use --cookies-from-browser or --cookies for the authentication.";
+        let none = lookup_error(check, false, None);
+        assert!(none.contains("bot check"), "{none}");
+        assert!(none.contains("Download video button"), "{none}");
+        assert!(none.contains("Cookies for video sites"), "{none}");
+        assert!(none.contains("Firefox"), "{none}");
+        let sent = lookup_error(check, true, None);
+        assert!(sent.contains("even with your browser's cookies"), "{sent}");
+        let firefox = mdm_tools::proc::BrowserCookies::new("firefox", "").unwrap();
+        let with_store = lookup_error(check, false, Some(&firefox));
+        assert!(
+            with_store.contains("even with Firefox's cookies"),
+            "{with_store}"
+        );
+    }
+
     /// #955: a certificate trusted neither by yt-dlp nor by the computer (asked again with its
     /// certificates) says what reads HTTPS on the way; an expired one stays yt-dlp's own words.
     #[test]
@@ -1841,17 +1875,17 @@ mod tests {
     /// which cookies it had.
     #[test]
     fn cookie_and_sign_in_errors_in_plain_words() {
-        let bot = "yt-dlp failed: [youtube] A1WG3x-Ebpk: Sign in to confirm you're not a bot. Use --cookies-from-browser or --cookies for the authentication.";
-        assert!(lookup_error(bot, false, None).contains("Cookies for video sites"));
-        assert!(lookup_error(bot, true, None).contains("even with your browser's cookies"));
+        let sign_in = "yt-dlp failed: [youtube] A1WG3x-Ebpk: Sign in to confirm your age. This video may be inappropriate for some users.";
+        assert!(lookup_error(sign_in, false, None).contains("Cookies for video sites"));
+        assert!(lookup_error(sign_in, true, None).contains("even with your browser's cookies"));
         let firefox = mdm_tools::proc::BrowserCookies::new("firefox", "").unwrap();
         let chrome = mdm_tools::proc::BrowserCookies::new("chrome", "").unwrap();
         assert_eq!(
-            lookup_error(bot, false, Some(&firefox)),
+            lookup_error(sign_in, false, Some(&firefox)),
             "The site wants you signed in, even with Firefox's cookies. Sign in to it in Firefox, then look the page up again."
         );
         // Chrome's app-bound cookies: only a warning, kept on the error (proc::with_cookie_trouble).
-        let v20 = format!("{bot} (unknown cookie version: \"b'v20'\")");
+        let v20 = format!("{sign_in} (unknown cookie version: \"b'v20'\")");
         let said = lookup_error(&v20, false, Some(&chrome));
         if cfg!(windows) {
             assert!(
@@ -1866,7 +1900,7 @@ mod tests {
             );
         }
         // Linux: the key wasn't in the keyring.
-        let v11 = format!("{bot} (cannot decrypt v11 cookies: no key found)");
+        let v11 = format!("{sign_in} (cannot decrypt v11 cookies: no key found)");
         let said = lookup_error(&v11, false, Some(&chrome));
         if cfg!(windows) {
             assert!(
