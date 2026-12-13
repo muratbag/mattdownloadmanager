@@ -149,6 +149,11 @@ impl Listing {
         .to_vec();
         let (theirs, cookies) = browser.args(url)?;
         args.extend(theirs);
+        // #10927: reading the browser's cookie store may fail yt-dlp altogether (Chrome 127's
+        // DPAPI, a locked keyring): the same list is then made once more without cookies, as a
+        // pasted address with none would be.
+        let had_cookies = proc::has_cookies(&args);
+        let plain = proc::without_cookies(&args);
         let cmd = proc::ytdlp(exe, &[], &args, url)?;
         let mut spawned = proc::spawn(cmd, "yt-dlp")?;
         let stdout = spawned.child.stdout.take().expect("piped");
@@ -156,6 +161,7 @@ impl Listing {
         let child = Arc::new(Mutex::new(Some(spawned)));
         {
             let (shared, child) = (shared.clone(), child.clone());
+            let (exe, url) = (exe.to_owned(), url.to_owned());
             std::thread::spawn(move || {
                 let _cookies = cookies;
                 read(stdout, &shared, from);
@@ -171,24 +177,50 @@ impl Listing {
                     s.kill();
                 }
                 // Polled with the lock free in between, so `cancel` never waits on it.
-                let failure = loop {
-                    let mut slot = child.lock().unwrap_or_else(|e| e.into_inner());
-                    let Some(s) = slot.as_mut() else {
-                        break None;
-                    };
-                    match s.child.try_wait() {
-                        // Its last words read outside the lock (`failure` may wait for them).
-                        Ok(Some(st)) => {
-                            let ended = slot.take().expect("checked");
-                            drop(slot);
-                            break (!st.success()).then(|| ended.failure().to_string());
+                let wait = |child: &Arc<Mutex<Option<Spawned>>>| {
+                    loop {
+                        let mut slot = child.lock().unwrap_or_else(|e| e.into_inner());
+                        let Some(s) = slot.as_mut() else {
+                            return None;
+                        };
+                        match s.child.try_wait() {
+                            // Its last words read outside the lock (`failure` may wait for them).
+                            Ok(Some(st)) => {
+                                let ended = slot.take().expect("checked");
+                                drop(slot);
+                                return (!st.success()).then(|| ended.failure().to_string());
+                            }
+                            Ok(None) => {}
+                            Err(_) => return None,
                         }
-                        Ok(None) => {}
-                        Err(_) => break None,
+                        drop(slot);
+                        std::thread::sleep(std::time::Duration::from_millis(100));
                     }
-                    drop(slot);
-                    std::thread::sleep(std::time::Duration::from_millis(100));
                 };
+                let mut failure = wait(&child);
+                // #10927: yt-dlp couldn't read the browser's cookies at all: the list without
+                // them, which needs none for a public one. Nothing listed yet (a run that failed
+                // after listing some is told as it is, not listed twice).
+                let (done, listed) = {
+                    let sh = shared.lock().unwrap_or_else(|e| e.into_inner());
+                    (sh.progress.done, sh.entries.len())
+                };
+                if !done
+                    && listed == 0
+                    && had_cookies
+                    && failure.as_deref().is_some_and(proc::cookie_trouble)
+                    && let Ok(mut again) = proc::ytdlp(&exe, &[], &plain, &url)
+                        .and_then(|cmd| proc::spawn(cmd, "yt-dlp"))
+                {
+                    tracing::info!(
+                        "a list's look-up failed with the browser's cookies ({}); without them, it is listed",
+                        failure.as_deref().unwrap_or_default()
+                    );
+                    let stdout = again.child.stdout.take().expect("piped");
+                    *child.lock().unwrap_or_else(|e| e.into_inner()) = Some(again);
+                    read(stdout, &shared, from);
+                    failure = wait(&child);
+                }
                 child.lock().unwrap_or_else(|e| e.into_inner()).take();
                 let mut sh = shared.lock().unwrap_or_else(|e| e.into_inner());
                 // Told even part-way (a site that stopped answering): what was listed stays, and

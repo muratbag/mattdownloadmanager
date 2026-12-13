@@ -119,15 +119,34 @@ impl BrowserCookies {
 /// The browser yt-dlp reads cookies from, as the app shares it ([`set_browser_cookies`]).
 static BROWSER_COOKIES: std::sync::RwLock<Option<BrowserCookies>> = std::sync::RwLock::new(None);
 
+/// A browser whose cookie store a look-up found readable after the chosen one's wasn't (a locked
+/// Chrome or Edge store, the bot check that follows it; #10927): the runs after it — the
+/// download's own, a list's — use these cookies too, so the look-up that worked isn't followed by
+/// a download that fails. Cleared when the setting changes.
+static WORKING_COOKIES: std::sync::RwLock<Option<BrowserCookies>> = std::sync::RwLock::new(None);
+
 /// Options → Sites Logins → Cookies for video sites (the app's setting; None: off).
 pub fn set_browser_cookies(chosen: Option<BrowserCookies>) {
-    if *BROWSER_COOKIES.read().unwrap() != chosen {
-        *BROWSER_COOKIES.write().unwrap() = chosen;
+    let mut shared = BROWSER_COOKIES.write().unwrap();
+    if *shared != chosen {
+        *shared = chosen;
+        *WORKING_COOKIES.write().unwrap() = None;
     }
 }
 
+/// The browser whose cookies a run gets: the chosen one, or the one a look-up found readable when
+/// the chosen one's wasn't ([`WORKING_COOKIES`]).
 pub fn browser_cookies() -> Option<BrowserCookies> {
-    BROWSER_COOKIES.read().unwrap().clone()
+    WORKING_COOKIES
+        .read()
+        .unwrap()
+        .clone()
+        .or_else(|| BROWSER_COOKIES.read().unwrap().clone())
+}
+
+/// Keep `cookies` for the runs after this one, the look-up with them having worked.
+fn remember_cookies(cookies: &BrowserCookies) {
+    *WORKING_COOKIES.write().unwrap() = Some(cookies.clone());
 }
 
 /// The cookies a yt-dlp run with arguments `args` gets from the chosen browser: none when the
@@ -185,6 +204,93 @@ pub fn has_cookies(ours: &[String]) -> bool {
     with_cookies(ours, browser_cookies().as_ref())
 }
 
+/// The other browsers whose cookie stores a look-up may try when the chosen one's isn't readable:
+/// those installed here, Firefox first (its store needs no keychain), never the chosen one, and
+/// never Safari (macOS asks for Full Disk Access to read it).
+fn other_cookie_browsers(chosen: Option<&BrowserCookies>) -> Vec<BrowserCookies> {
+    let chosen_name = chosen.map(|c| c.browser.as_str());
+    let mut names: Vec<&'static str> = cookie_browsers()
+        .into_iter()
+        .filter(|b| *b != "safari" && Some(*b) != chosen_name && browser_installed(b))
+        .collect();
+    names.sort_by_key(|b| u8::from(*b != "firefox"));
+    names
+        .into_iter()
+        .filter_map(|b| BrowserCookies::new(b, ""))
+        .collect()
+}
+
+/// Is `browser` installed here? Its folder, the one yt-dlp reads its cookies from, exists.
+fn browser_installed(browser: &str) -> bool {
+    // Named when a test has to have one whose cookies it can make read or unreadable
+    // ([`set_cookie_fallback`]): the app never names any, and the folders are looked at.
+    if let Some(named) = COOKIE_FALLBACK.read().unwrap().as_ref() {
+        return named.iter().any(|b| b.eq_ignore_ascii_case(browser));
+    }
+    browser_dir(browser).is_some()
+}
+
+/// The browsers a look-up tries when the chosen one's cookies can't be read, when told them:
+/// a test's way of having one (the app leaves it unset, and [`browser_dir`] answers).
+static COOKIE_FALLBACK: std::sync::RwLock<Option<Vec<String>>> = std::sync::RwLock::new(None);
+
+pub fn set_cookie_fallback(browsers: Option<Vec<String>>) {
+    *COOKIE_FALLBACK.write().unwrap() = browsers;
+}
+
+/// Where `browser` keeps its profile folders here, if any: `None` where it isn't installed.
+fn browser_dir(browser: &str) -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    // (the variable holding the folder the browser's data is under, the rest of its path)
+    let places: &[(&str, &str)] = match browser {
+        "firefox" => &[
+            ("APPDATA", "Mozilla\\Firefox\\Profiles"),
+            ("HOME", ".mozilla/firefox"),
+            ("HOME", "Library/Application Support/Firefox/Profiles"),
+        ],
+        "chrome" => &[
+            ("LOCALAPPDATA", "Google\\Chrome\\User Data"),
+            ("HOME", ".config/google-chrome"),
+            ("HOME", "Library/Application Support/Google/Chrome"),
+        ],
+        "edge" => &[
+            ("LOCALAPPDATA", "Microsoft\\Edge\\User Data"),
+            ("HOME", ".config/microsoft-edge"),
+            ("HOME", "Library/Application Support/Microsoft Edge"),
+        ],
+        "brave" => &[
+            ("LOCALAPPDATA", "BraveSoftware\\Brave-Browser\\User Data"),
+            ("HOME", ".config/BraveSoftware/Brave-Browser"),
+            ("HOME", "Library/Application Support/BraveSoftware/Brave-Browser"),
+        ],
+        "opera" => &[
+            ("APPDATA", "Opera Software\\Opera Stable"),
+            ("HOME", ".config/opera"),
+            ("HOME", "Library/Application Support/com.operasoftware.Opera"),
+        ],
+        "vivaldi" => &[
+            ("LOCALAPPDATA", "Vivaldi\\User Data"),
+            ("HOME", ".config/vivaldi"),
+            ("HOME", "Library/Application Support/Vivaldi"),
+        ],
+        "chromium" => &[
+            ("LOCALAPPDATA", "Chromium\\User Data"),
+            ("HOME", ".config/chromium"),
+            ("HOME", "Library/Application Support/Chromium"),
+        ],
+        "whale" => &[("LOCALAPPDATA", "Naver\\Naver Whale\\User Data")],
+        _ => &[],
+    };
+    places
+        .iter()
+        .filter_map(|(var, rest)| {
+            let base: PathBuf = std::env::var_os(var).map(PathBuf::from)?;
+            let dir = base.join(Path::new(rest));
+            dir.is_dir().then_some(dir)
+        })
+        .next()
+}
+
 /// Is a look-up of `url` that failed with cookies (`message`) to be made once more without
 /// them? Any site's that left no format to choose (#352), and YouTube's refusals of a signed-in
 /// viewer, which a private window gets past (#686, [`crate::youtube::refused_signed_in`]): a
@@ -235,8 +341,37 @@ pub fn look_up(
         }),
         Err(first)
             if with_cookies(ours, browser_cookies().as_ref())
-                && refused_with_cookies(url, &first.to_string()) =>
+                && (refused_with_cookies(url, &first.to_string())
+                    || cookie_trouble(&first.to_string())) =>
         {
+            // #10927: the chosen browser's store can't be read (Chrome 127's DPAPI while Chrome
+            // runs, Edge's), or its cookies leave YouTube refusing the viewer. Another installed
+            // browser's store that works is used instead, for this look-up and the runs after it
+            // ([`WORKING_COOKIES`]), before the page is asked for without any cookies. A run that
+            // has cookies of its own (the extension's, for the very page) keeps them: those are
+            // that session's, and another browser has another one's.
+            let chosen = ours
+                .iter()
+                .all(|a| a != "--cookies" && a != "--cookies-from-browser" && a != NO_COOKIES);
+            if chosen {
+                for other in other_cookie_browsers(browser_cookies().as_ref()) {
+                    let mut args = ours.to_vec();
+                    args.extend(["--cookies-from-browser".to_owned(), other.spec()]);
+                    if let Ok((json, warnings)) = with_system_certs(&SYSTEM_CERTS, || run(&args)) {
+                        tracing::info!(
+                            "yt-dlp's look-up failed with {}'s cookies ({first}); {}'s cookies worked, so video sites use those from now on",
+                            browser_cookies().map(|c| c.browser).unwrap_or_default(),
+                            other.browser
+                        );
+                        remember_cookies(&other);
+                        return Ok(LookedUp {
+                            json,
+                            without_cookies: false,
+                            warnings,
+                        });
+                    }
+                }
+            }
             match run(&without_cookies(ours)) {
                 Ok((json, warnings)) => {
                     tracing::info!(

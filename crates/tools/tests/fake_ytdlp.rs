@@ -104,6 +104,22 @@ fn fake_ytdlp() -> ExitCode {
             .cloned()
     };
     let has = |flag: &str| args.iter().any(|a| a == flag);
+    // #10927: yt-dlp could not read the browser's cookie store (Chrome 127's DPAPI, a
+    // locked keyring): a run with cookies fails outright, where the same page without them
+    // lists as ever.
+    let url_arg = args.last().cloned().unwrap_or_default();
+    let cookie_run = has("--cookies") || args.iter().any(|a| a == "--cookies-from-browser");
+    let store = after("--cookies-from-browser");
+    if cookie_run
+        && (url_arg == "https://cookies.example/locked"
+            || url_arg == "https://list.example/playlist/12"
+            || (url_arg == "https://cookies.example/swap" && store.as_deref() == Some("edge")))
+    {
+        eprintln!(
+            "ERROR: Failed to decrypt with DPAPI. See  https://github.com/yt-dlp/yt-dlp/issues/10927  for more info"
+        );
+        return ExitCode::FAILURE;
+    }
     // #69: `https://list.example/playlist/<n>` (its size said) or `.../channel/<n>` (not).
     if let Some(list) = args
         .last()
@@ -1007,6 +1023,40 @@ fn list_checks(me: &Path) {
         .collect::<Vec<_>>();
     let out = mdm_tools::proc::look_up(&exe, &first, page, Duration::from_secs(30)).unwrap();
     assert!(out.without_cookies, "the second look-up, without them");
+
+    // #10927: the browser's cookie store itself unreadable (Chrome 127's DPAPI): the page
+    // and the list are looked up once more without cookies, where a public one needs none.
+    let locked = "https://cookies.example/locked";
+    let (args, _file) = cookies.args(locked).unwrap();
+    let first = ["-J".to_owned()]
+        .into_iter()
+        .chain(args)
+        .collect::<Vec<_>>();
+    let out = mdm_tools::proc::look_up(&exe, &first, locked, Duration::from_secs(30)).unwrap();
+    assert!(out.without_cookies, "the look-up made without the locked store");
+    let l = Listing::start(&exe, "https://list.example/playlist/12", &cookies, 1, None).unwrap();
+    let p = wait(&l);
+    assert_eq!((l.entries_from(0).len(), p.error), (12, None), "listed without them");
+
+    // #10927: the chosen browser's store unreadable while another browser's is readable: the
+    // look-up takes the other's cookies, and the runs after it (the download's) use them too.
+    mdm_tools::proc::set_cookie_fallback(Some(vec!["firefox".to_owned()]));
+    mdm_tools::proc::set_browser_cookies(mdm_tools::proc::BrowserCookies::new("edge", ""));
+    let out = mdm_tools::proc::look_up(
+        &exe,
+        &["-J".to_owned()],
+        "https://cookies.example/swap",
+        Duration::from_secs(30),
+    )
+    .unwrap();
+    assert!(!out.without_cookies, "the other browser's cookies, not none");
+    assert_eq!(
+        mdm_tools::proc::browser_cookies().map(|c| c.browser),
+        Some("firefox".to_owned()),
+        "kept for the download"
+    );
+    mdm_tools::proc::set_browser_cookies(None);
+    mdm_tools::proc::set_cookie_fallback(None);
 
     // Six thousand, whole: all of them, in order, the private ones marked.
     let t = Instant::now();
