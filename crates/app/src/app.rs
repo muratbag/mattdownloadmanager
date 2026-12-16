@@ -4600,7 +4600,12 @@ impl App {
         let music = (!Category::Music.deleted())
             .then(|| self.settings.category_dir(Category::Music, &self.downloads));
         match page {
-            Some((page, cmd)) => crate::videodlg::VideoDialog::for_page(dir, page, cmd),
+            Some((page, cmd)) => {
+                // The browser's context for the page (its cookies) is kept for the site a moment:
+                // a video address typed or pasted into MDM on the same site uses it too (#1130).
+                crate::videolookup::remember_sent(page, &cmd, std::time::Instant::now());
+                crate::videodlg::VideoDialog::for_page(dir, page, cmd)
+            }
             None => crate::videodlg::VideoDialog::new(dir),
         }
         .with_subs(self.settings.video_subs.clone())

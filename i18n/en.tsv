@@ -485,9 +485,6 @@
 #. text in the Download video window
 #. a choice in the Download video window: only the sound; {type} is MP3, M4A…
 	Audio only {type}	Audio only {type}
-#. text in playlistdlg.rs
-#. a quality in Download video for a whole playlist: only the sound, as the site has it (not converted)
-	Audio only, original	Audio only, original
 #. text in the Download video window
 #. a choice in the Download video window: only the sound, the site's own file as it is (not converted); {type} is WEBM, M4A…
 	Audio only, original {type}	Audio only, original {type}
@@ -2392,7 +2389,7 @@
 #. text in the Add torrent window
 #. Add trackers: a line that isn't a tracker's address (http, https or udp)
 	Not a tracker address: {line}	Not a tracker address: {line}
-#. text in errors.rs
+#. message or event log entry in the main window; text in errors.rs
 	not enough disk space: {needed} needed, {free} free	not enough disk space: {needed} needed, {free} free
 #. text in rssdlg.rs
 #. RSS feeds window: the selected feed hasn't been fetched yet
@@ -3324,7 +3321,7 @@
 #. text in the Options window; text in the Scheduler window
 	Sunday	Sunday
 #. link (opens a web page) in the Help menu's windows (About, updates, shortcuts, Tell a friend)
-	Support MDM on GitHub Sponsors	Support MDM on GitHub Sponsors
+	Support Matt Download Manager	Support Matt Download Manager
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Suriname	Suriname
@@ -4289,8 +4286,17 @@
 #. in Download video and the browser's video menu: yt-dlp had no JavaScript runtime, so YouTube listed only some qualities (often only the sound); Node.js and Deno are program names
 	YouTube needs a JavaScript runtime to list its video qualities: install Node.js or Deno, then look it up again	YouTube needs a JavaScript runtime to list its video qualities: install Node.js or Deno, then look it up again
 #. text in the Download video window
+#. the Download video window: YouTube's bot check refused the look-up although the browser's extension passed the page's cookies
+	YouTube's bot check refused the look-up, even with your browser's cookies for this page. Sign in to YouTube in that browser, open the video and use the Download video button over it; if it keeps failing, sign in to YouTube in Firefox and choose Firefox in Options → Sites Logins → Cookies for video sites (Chrome 127 and later lock their cookies to themselves).	YouTube's bot check refused the look-up, even with your browser's cookies for this page. Sign in to YouTube in that browser, open the video and use the Download video button over it; if it keeps failing, sign in to YouTube in Firefox and choose Firefox in Options → Sites Logins → Cookies for video sites (Chrome 127 and later lock their cookies to themselves).
+#. text in the Download video window
+#. the Download video window: YouTube's bot check refused the look-up although yt-dlp had the cookies of the browser chosen in Options; {browser} = its name
+	YouTube's bot check refused the look-up, even with {browser}'s cookies. Sign in to YouTube in {browser}, then use the Download video button over the video in {browser}.	YouTube's bot check refused the look-up, even with {browser}'s cookies. Sign in to YouTube in {browser}, then use the Download video button over the video in {browser}.
+#. text in the Download video window
+#. the Download video window: YouTube's own "confirm you're not a bot" check turned the look-up away (seen on VPNs and shared networks); clicking the browser's Download video button once makes MDM keep that browser's sign-in for the site for 30 minutes, so a pasted link works too
+	YouTube's bot check refused the look-up: it happens on VPNs and shared networks. Open the video in your browser and click the Download video button over it once: MDM keeps that browser's sign-in for the site for 30 minutes, so a pasted link works too. Or sign in to YouTube in Firefox and choose Firefox in Options → Sites Logins → Cookies for video sites (Chrome 127 and later lock their cookies to themselves).	YouTube's bot check refused the look-up: it happens on VPNs and shared networks. Open the video in your browser and click the Download video button over it once: MDM keeps that browser's sign-in for the site for 30 minutes, so a pasted link works too. Or sign in to YouTube in Firefox and choose Firefox in Options → Sites Logins → Cookies for video sites (Chrome 127 and later lock their cookies to themselves).
+#. text in the Download video window
 #. the Download video window: yt-dlp couldn't read the cookies of the browser chosen in Options (Chrome, Edge...), which holds them while it runs; {browser} = its name
-	yt-dlp can't read {browser}'s cookies while {browser} is open. Close {browser} and look the page up again, or choose Firefox in Options → Sites Logins.	yt-dlp can't read {browser}'s cookies while {browser} is open. Close {browser} and look the page up again, or choose Firefox in Options → Sites Logins.
+	yt-dlp can't read {browser}'s cookies while {browser} is open. Close {browser} and look the page up again; if it still can't (Chrome 127 and later lock their cookies to themselves), use the Download video button over the video in {browser}, or sign in to the site in Firefox and choose Firefox in Options → Sites Logins.	yt-dlp can't read {browser}'s cookies while {browser} is open. Close {browser} and look the page up again; if it still can't (Chrome 127 and later lock their cookies to themselves), use the Download video button over the video in {browser}, or sign in to the site in Firefox and choose Firefox in Options → Sites Logins.
 #. text in the Download video window
 #. the Download video window (Linux, macOS): the key to the browser's cookies is in the system's keyring (GNOME Keyring, KWallet, the macOS keychain), which didn't give it; {browser} = its name
 	yt-dlp couldn't get the key to {browser}'s cookies from the system's keyring. Unlock the keyring and look the page up again.	yt-dlp couldn't get the key to {browser}'s cookies from the system's keyring. Unlock the keyring and look the page up again.
@@ -4401,6 +4407,9 @@
 #. text in the Checksum window
 #. {algorithm} = a checksum algorithm such as "SHA-256" (keep the braces as they are)
 	{file}: the file matches its checksum ({algorithm})	{file}: the file matches its checksum ({algorithm})
+#. text in the Download video window
+#. a frame rate in the Download video window's list of qualities, after the codec
+	{fps} fps	{fps} fps
 #. text in a download's progress window
 #. {have} and {total} = numbers of pieces; {size} = one piece's size
 #. {size} = a file size such as "4.2 MB" (keep the braces as they are)
@@ -5373,6 +5382,9 @@ menu	pywal	pywal
 #. verb: download the file again from the start
 #. & marks the keyboard shortcut letter: keep one & before a letter of the translation
 menu	R&edownload	R&edownload
+#. menu command in the main window
+#. & marks the keyboard shortcut letter: keep one & before a letter of the translation
+menu	Rate on the Chrome &Web Store	Rate on the Chrome &Web Store
 #. menu command in the main window
 #. right-click → Torrent: ask the torrent's trackers for peers again now
 menu	Reannounce	Reannounce

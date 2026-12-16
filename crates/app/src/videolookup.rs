@@ -39,6 +39,34 @@ const CHOICES: usize = 64;
 /// The longest title and message sent to the browser.
 const TITLE_MAX: usize = 300;
 const MESSAGE_MAX: usize = 2000;
+/// How long the browser's request context (the page's cookies) the extension sent for a video
+/// page is kept for an address typed or pasted into MDM on the same site (#1130): the Download
+/// video window's look-up, and the download it adds, then send the same page's sign-in that the
+/// extension's button sent a moment before.
+pub const SENT_TTL: Duration = Duration::from_secs(30 * 60);
+/// Sites whose extension context is kept at once; the oldest is forgotten for one more.
+const SENT_KEPT: usize = 8;
+
+/// A browser's request context the extension sent for a video page on `site`.
+struct Sent {
+    site: String,
+    at: Instant,
+    context: mdm_ipc::Command,
+}
+
+/// The browser's request contexts the extension sent for video pages, newest last: kept in
+/// memory only, for [`SENT_TTL`].
+static SENT: Mutex<Vec<Sent>> = Mutex::new(Vec::new());
+
+/// Serialises the tests that touch the remembered browser contexts (they are the process's).
+#[cfg(test)]
+pub(crate) static SENT_TEST: Mutex<()> = Mutex::new(());
+
+/// Forget the browser contexts the extension sent (a test's).
+#[cfg(test)]
+pub(crate) fn forget_sent() {
+    SENT.lock().unwrap_or_else(PoisonError::into_inner).clear();
+}
 
 /// Where a look-up is.
 #[derive(Debug, Default)]
@@ -190,6 +218,10 @@ impl Lookups {
         rt: tokio::runtime::Handle,
         now: Instant,
     ) -> VideoLookupAnswer {
+        // The extension's browser context for the page is remembered for its site a moment: an
+        // address typed or pasted into MDM's video window on the same site uses it too (#1130).
+        let sent = context_of(ask, cmd);
+        remember_sent(sent.video_page.as_deref().unwrap_or_default(), &sent, now);
         // The qualities that need merging, when ffmpeg is there (as the window offers them).
         let merge = mdm_tools::tools_dir()
             .as_deref()
@@ -278,6 +310,11 @@ impl Lookups {
         self.make_room();
         let token = mdm_ipc::random_token();
         let context = context_of(ask, cmd);
+        remember_sent(
+            context.video_page.as_deref().unwrap_or_default(),
+            &context,
+            now,
+        );
         let address = context.video_page.clone().unwrap_or_default();
         let store_id = store(&ask.store_id);
         let found = Shared::default();
@@ -418,6 +455,62 @@ pub fn context_of(ask: &mdm_ipc::VideoLookup, cmd: &mdm_ipc::Command) -> mdm_ipc
         private: cmd.private,
         ..Default::default()
     }
+}
+
+/// The site an address is on, for matching a typed address with a page the extension sent the
+/// browser's cookies from: the host without `www.` or `m.`, with YouTube's short addresses
+/// under `youtube.com`.
+pub fn site_of(address: &str) -> String {
+    let host = host_of(address).to_ascii_lowercase();
+    let host = host
+        .strip_prefix("www.")
+        .or_else(|| host.strip_prefix("m."))
+        .unwrap_or(&host);
+    match host {
+        "youtu.be" | "music.youtube.com" | "youtube-nocookie.com" | "www.youtube-nocookie.com" => {
+            "youtube.com".to_owned()
+        }
+        other => other.to_owned(),
+    }
+}
+
+/// Remember the browser's request context the extension sent for the video page `address` (its
+/// cookies, cookie jar, User-Agent, referrer), for [`SENT_TTL`] from `now`: a video address
+/// typed or pasted into MDM on the same site is looked up and downloaded with it, as the
+/// extension's button does (#1130). A context without cookies is not remembered.
+pub fn remember_sent(address: &str, context: &mdm_ipc::Command, now: Instant) {
+    let has_cookies = context
+        .cookies
+        .as_deref()
+        .is_some_and(|c| !c.trim().is_empty())
+        || !context.cookie_jar.is_empty();
+    if !has_cookies {
+        return;
+    }
+    let site = site_of(address);
+    let mut sent = SENT.lock().unwrap_or_else(PoisonError::into_inner);
+    sent.retain(|s| now.saturating_duration_since(s.at) < SENT_TTL);
+    sent.retain(|s| s.site != site);
+    while sent.len() >= SENT_KEPT {
+        sent.remove(0);
+    }
+    sent.push(Sent {
+        site,
+        at: now,
+        context: context.clone(),
+    });
+}
+
+/// The browser's request context the extension sent last for a video page on the same site as
+/// `address`, while fresh (within [`SENT_TTL`] of `now`): none when it sent none for that site.
+pub fn sent_context(address: &str, now: Instant) -> Option<mdm_ipc::Command> {
+    let site = site_of(address);
+    let mut sent = SENT.lock().unwrap_or_else(PoisonError::into_inner);
+    sent.retain(|s| now.saturating_duration_since(s.at) < SENT_TTL);
+    sent.iter()
+        .rev()
+        .find(|s| s.site == site)
+        .map(|s| s.context.clone())
 }
 
 /// The title video `v`, looked up at `address` with the browser's `context`, is offered and
@@ -1511,5 +1604,74 @@ mod tests {
             (lookup::FAILED, Some(lookup::NO_CHOICES))
         );
         assert!(none.notice.is_some());
+    }
+
+    /// #1130: a video address typed or pasted into MDM on a site the extension has just sent the
+    /// browser's cookies for is looked up (and downloaded) with that browser's context, as the
+    /// extension's button does.
+    #[test]
+    fn a_typed_address_uses_the_browser_context_the_extension_sent_for_the_site() {
+        let _serial = SENT_TEST.lock().unwrap_or_else(PoisonError::into_inner);
+        forget_sent();
+        let now = Instant::now();
+        let mut sent = Command::default();
+        sent.cookies = Some("SID=abc; HSID=def".into());
+        sent.user_agent = Some("Mozilla/5.0".into());
+        sent.referer = Some("https://www.youtube.com/watch?v=Qwfl2M67xCI".into());
+        sent.video_page = Some("https://www.youtube.com/watch?v=Qwfl2M67xCI".into());
+        remember_sent("https://www.youtube.com/watch?v=Qwfl2M67xCI", &sent, now);
+        // Another address on the same site: another video, the short, mobile and music links.
+        for address in [
+            "https://www.youtube.com/watch?v=kf5USsE6Xq8",
+            "https://youtu.be/kf5USsE6Xq8",
+            "https://m.youtube.com/watch?v=kf5USsE6Xq8",
+            "https://music.youtube.com/watch?v=kf5USsE6Xq8&list=PL1",
+            "https://www.youtube.com/playlist?list=PLge_kMuGwvL8pfyOpLP0hXprI7yQ0L2q-",
+        ] {
+            let got = sent_context(address, now + Duration::from_secs(60))
+                .unwrap_or_else(|| panic!("no browser context kept for {address}"));
+            assert_eq!(
+                got.cookies.as_deref(),
+                Some("SID=abc; HSID=def"),
+                "{address}"
+            );
+            assert_eq!(got.user_agent.as_deref(), Some("Mozilla/5.0"), "{address}");
+        }
+        // Another site, or a look-alike host: nothing of YouTube's.
+        assert!(sent_context("https://vimeo.com/76979871", now).is_none());
+        assert!(sent_context("https://notyoutube.com/watch?v=1", now).is_none());
+        assert!(
+            sent_context("https://youtube.com.evil.example/watch?v=1", now).is_none()
+        );
+        // Past its time: forgotten.
+        assert!(
+            sent_context(
+                "https://www.youtube.com/watch?v=kf5USsE6Xq8",
+                now + SENT_TTL
+            )
+            .is_none()
+        );
+        // A context without cookies is not remembered.
+        remember_sent(
+            "https://www.dailymotion.com/video/x9xyz12",
+            &Command::default(),
+            now,
+        );
+        assert!(sent_context("https://www.dailymotion.com/video/x9xyz12", now).is_none());
+        // The newer context for a site is the one used.
+        let mut newer = Command::default();
+        newer.cookies = Some("SID=newer".into());
+        remember_sent(
+            "https://www.youtube.com/watch?v=other",
+            &newer,
+            now + Duration::from_secs(10),
+        );
+        let got = sent_context(
+            "https://www.youtube.com/watch?v=kf5USsE6Xq8",
+            now + Duration::from_secs(20),
+        )
+        .expect("the newer context");
+        assert_eq!(got.cookies.as_deref(), Some("SID=newer"));
+        forget_sent();
     }
 }

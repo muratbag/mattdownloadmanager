@@ -153,7 +153,7 @@ fn fake_ytdlp() -> ExitCode {
         } else {
             "D"
         };
-        let cookies = if has("--cookies") { "with" } else { "without" };
+        let cookies = if cookie_run { "with" } else { "without" };
         if let Ok(mut f) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -166,6 +166,15 @@ fn fake_ytdlp() -> ExitCode {
     // refused with the cookies and without them; in yt-dlp's real words.
     let video = args.last().map(String::as_str).unwrap_or_default();
     if has("-J") && video.ends_with("v=botcheck000") && has("--cookies") {
+        eprint!(
+            "{}",
+            include_str!("fixtures/ytdlp-refusals/bot-check.stderr")
+        );
+        return ExitCode::FAILURE;
+    }
+    // #1130: YouTube's bot check refusing a look-up with no cookies at all: another browser's
+    // cookie store works (the one the user is signed in in), so the look-up is made again with it.
+    if has("-J") && video.ends_with("v=nocookiebot") && !cookie_run {
         eprint!(
             "{}",
             include_str!("fixtures/ytdlp-refusals/bot-check.stderr")
@@ -1056,6 +1065,38 @@ fn list_checks(me: &Path) {
         "kept for the download"
     );
     mdm_tools::proc::set_browser_cookies(None);
+    mdm_tools::proc::set_cookie_fallback(None);
+
+    // #1130: a look-up with no cookies at all (a pasted address, no browser chosen in Options)
+    // that YouTube's bot check refuses: an installed browser the user is signed in in has that
+    // sign-in, so its cookies are tried, and kept for the download.
+    mdm_tools::proc::set_cookie_fallback(Some(vec!["firefox".to_owned()]));
+    let out = mdm_tools::proc::look_up(
+        &exe,
+        &["-J".to_owned()],
+        "https://www.youtube.com/watch?v=nocookiebot",
+        Duration::from_secs(30),
+    )
+    .unwrap();
+    assert!(!out.without_cookies, "the browser's cookies, not none");
+    assert_eq!(
+        mdm_tools::proc::browser_cookies().map(|c| c.browser),
+        Some("firefox".to_owned()),
+        "kept for the download"
+    );
+    // Nothing installed to try: the bot check stands.
+    mdm_tools::proc::set_browser_cookies(mdm_tools::proc::BrowserCookies::new("edge", ""));
+    mdm_tools::proc::set_browser_cookies(None);
+    mdm_tools::proc::set_cookie_fallback(Some(Vec::new()));
+    let err = mdm_tools::proc::look_up(
+        &exe,
+        &["-J".to_owned()],
+        "https://www.youtube.com/watch?v=nocookiebot",
+        Duration::from_secs(30),
+    )
+    .err()
+    .expect("the bot check stands");
+    assert!(err.to_string().contains("not a bot"), "{err}");
     mdm_tools::proc::set_cookie_fallback(None);
 
     // Six thousand, whole: all of them, in order, the private ones marked.

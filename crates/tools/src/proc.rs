@@ -300,6 +300,39 @@ fn refused_with_cookies(url: &str, message: &str) -> bool {
         || (crate::youtube::is_youtube(url) && crate::youtube::refused_signed_in(message))
 }
 
+/// Does a look-up that failed with `message` ask for a signed-in viewer: YouTube's bot check, a
+/// sign-in or login wall, a members' video, an authentication request? Then a browser installed
+/// on the computer may hold the sign-in the look-up lacked, and its cookies are tried before
+/// giving up: an address typed or pasted into MDM, or a site with no browser chosen for it (#1130).
+fn asks_for_cookies(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    [
+        "not a bot",
+        "sign in",
+        "log in",
+        "login",
+        "anti-bot",
+        "private video",
+        "members-only",
+        "members only",
+        "authentication",
+        "cookies",
+    ]
+    .iter()
+    .any(|word| lower.contains(word))
+}
+
+/// Does the look-up carry cookies of its own: the browser store chosen in Options, the
+/// extension's page cookies, or none asked for ([`NO_COOKIES`])?
+fn has_any_cookies(ours: &[String]) -> bool {
+    ours.iter().any(|a| {
+        a == "--cookies"
+            || a == "--cookies-from-browser"
+            || a == NO_COOKIES
+            || a.starts_with("Cookie:")
+    })
+}
+
 /// A page's `-J` output, whether it took looking the page up without cookies, and yt-dlp's
 /// `WARNING:` lines on the way (#852: the one saying it has no JavaScript runtime).
 pub struct LookedUp {
@@ -316,6 +349,10 @@ pub struct LookedUp {
 /// cookies is made once more without them, as is a YouTube look-up refused for its signed-in
 /// viewer (#686: the bot check, a 403, a PO token; [`refused_with_cookies`]); if that fails too,
 /// the first error is the one told.
+/// A look-up with no cookies at all that yt-dlp refuses for a missing sign-in (an address typed
+/// or pasted into MDM, a site with no browser chosen in Options → Sites Logins) is made with
+/// each installed browser's cookie store, Firefox first, and the one that works is remembered for
+/// the runs after it (#1130).
 /// A look-up whose secure connection failed for a certificate yt-dlp doesn't trust is made once
 /// more with the system's certificates ([`with_system_certs`], #955).
 ///
@@ -390,6 +427,30 @@ pub fn look_up(
                     Err(first)
                 }
             }
+        }
+        // #1130: the look-up had no cookies at all (an address typed or pasted into MDM, or no
+        // browser chosen in Options → Sites Logins) and yt-dlp asks for a signed-in viewer: a
+        // browser installed on the computer may hold that sign-in, so each installed browser's
+        // cookies are tried, Firefox first, and the one that works is remembered for the runs
+        // after it ([`WORKING_COOKIES`]).
+        Err(first) if !has_any_cookies(ours) && asks_for_cookies(&first.to_string()) => {
+            for other in other_cookie_browsers(None) {
+                let mut args = ours.to_vec();
+                args.extend(["--cookies-from-browser".to_owned(), other.spec()]);
+                if let Ok((json, warnings)) = with_system_certs(&SYSTEM_CERTS, || run(&args)) {
+                    tracing::info!(
+                        "yt-dlp's look-up without cookies failed ({first}); {}'s cookies worked, so video sites use those from now on",
+                        other.browser
+                    );
+                    remember_cookies(&other);
+                    return Ok(LookedUp {
+                        json,
+                        without_cookies: false,
+                        warnings,
+                    });
+                }
+            }
+            Err(first)
         }
         Err(e) => Err(e),
     }

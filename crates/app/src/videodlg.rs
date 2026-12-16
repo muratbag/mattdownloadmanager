@@ -361,13 +361,29 @@ impl VideoDialog {
         }
     }
 
-    /// The browser's context, while the address is still the one it came with.
+    /// The browser's context: the page's own while the address is still the one it came with;
+    /// and while it carries no cookies (the browser's extension sent none, or the address was
+    /// typed or pasted into MDM), the context the extension sent a moment ago for a page on the
+    /// same site (#1130): the button's browser sign-in then serves a pasted link too.
     fn context(&self) -> mdm_ipc::Command {
-        if self.page.trim() == self.from_browser {
+        let page = self.page.trim();
+        let mut c = if page == self.from_browser {
             self.context.clone()
         } else {
             mdm_ipc::Command::default()
+        };
+        let has_cookies =
+            c.cookies.as_deref().is_some_and(|c| !c.trim().is_empty()) || !c.cookie_jar.is_empty();
+        if !has_cookies
+            && let Some(sent) = crate::videolookup::sent_context(page, std::time::Instant::now())
+        {
+            c.cookies = sent.cookies;
+            c.cookie_jar = sent.cookie_jar;
+            c.user_agent = c.user_agent.or(sent.user_agent);
+            c.referer = c.referer.or(sent.referer);
+            c.origin = c.origin.or(sent.origin);
         }
+        c
     }
 
     /// The choices for a looked-up video: merged qualities when ffmpeg is there.
@@ -774,7 +790,24 @@ impl VideoDialog {
                 ui.ctx().clone(),
                 rt.clone(),
             );
+            let own_has_cookies = self
+                .context
+                .cookies
+                .as_deref()
+                .is_some_and(|c| !c.trim().is_empty())
+                || !self.context.cookie_jar.is_empty();
             let browser = from_browser(&self.context());
+            if !own_has_cookies
+                && browser
+                    .cookies
+                    .as_deref()
+                    .is_some_and(|c| !c.trim().is_empty())
+            {
+                tracing::info!(
+                    "video look-up on {}: the browser's cookies the extension sent for the site are used for a typed or pasted address",
+                    crate::videolookup::site_of(self.page.trim())
+                );
+            }
             self.looking = Some((exe.clone(), browser.clone()));
             std::thread::spawn(move || {
                 let res = look_up(&exe, &page, &browser, &rt);
@@ -1698,8 +1731,8 @@ pub(crate) fn lookup_error(
             // i18n: the Download video window: YouTube's bot check refused the look-up although the browser's extension passed the page's cookies
             "YouTube's bot check refused the look-up, even with your browser's cookies for this page. Sign in to YouTube in that browser, open the video and use the Download video button over it; if it keeps failing, sign in to YouTube in Firefox and choose Firefox in Options → Sites Logins → Cookies for video sites (Chrome 127 and later lock their cookies to themselves)."
         } else {
-            // i18n: the Download video window: YouTube's own "confirm you're not a bot" check turned the look-up away (seen on VPNs and shared networks)
-            "YouTube's bot check refused the look-up: it happens on VPNs and shared networks. Use the Download video button over the video in your browser (the extension passes that page's sign-in), or sign in to YouTube in Firefox and choose Firefox in Options → Sites Logins → Cookies for video sites (Chrome 127 and later lock their cookies to themselves)."
+            // i18n: the Download video window: YouTube's own "confirm you're not a bot" check turned the look-up away (seen on VPNs and shared networks); clicking the browser's Download video button once makes MDM keep that browser's sign-in for the site for 30 minutes, so a pasted link works too
+            "YouTube's bot check refused the look-up: it happens on VPNs and shared networks. Open the video in your browser and click the Download video button over it once: MDM keeps that browser's sign-in for the site for 30 minutes, so a pasted link works too. Or sign in to YouTube in Firefox and choose Firefox in Options → Sites Logins → Cookies for video sites (Chrome 127 and later lock their cookies to themselves)."
         }
     } else if mdm_tools::proc::untrusted_certificate(e) {
         // i18n: the Download video window: the site's certificate is trusted neither by yt-dlp nor by the computer (asked again with the computer's certificates, #955); usually an antivirus or a proxy that reads secure (HTTPS) connections signs sites with a certificate of its own
@@ -1817,6 +1850,54 @@ mod tests {
             plain.context().referer.as_deref(),
             Some("https://news.test/article")
         );
+    }
+
+    /// #1130: a video address typed or pasted into MDM is looked up (and downloaded) with the
+    /// browser's context the extension sent for a page on the same site a moment before: the
+    /// button's sign-in then serves a pasted link too.
+    #[test]
+    fn a_pasted_address_uses_the_browser_context_the_extension_sent_for_its_site() {
+        let _serial = crate::videolookup::SENT_TEST
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::videolookup::forget_sent();
+        let mut sent = mdm_ipc::Command::default();
+        sent.cookies = Some("SID=abc".into());
+        sent.user_agent = Some("Mozilla/5.0".into());
+        crate::videolookup::remember_sent(
+            "https://www.youtube.com/watch?v=Qwfl2M67xCI",
+            &sent,
+            std::time::Instant::now(),
+        );
+        // Add URL was given a paste on the same site: the window opened with no context of its own.
+        let d = VideoDialog::for_page(
+            PathBuf::from("v"),
+            "https://www.youtube.com/watch?v=kf5USsE6Xq8",
+            mdm_ipc::Command::default(),
+        );
+        assert_eq!(d.context().cookies.as_deref(), Some("SID=abc"));
+        assert_eq!(d.context().user_agent.as_deref(), Some("Mozilla/5.0"));
+        // Another address typed on the same site.
+        let mut d = d;
+        d.page = "https://www.youtube.com/watch?v=typed".into();
+        assert_eq!(d.context().cookies.as_deref(), Some("SID=abc"));
+        // Another site: none of YouTube's cookies.
+        let other = VideoDialog::for_page(
+            PathBuf::from("v"),
+            "https://geo.dailymotion.com/player/x1abc.html?video=x9xyz12",
+            mdm_ipc::Command::default(),
+        );
+        assert!(other.context().cookies.is_none());
+        // The browser's own context still wins when it has cookies.
+        let mut own = mdm_ipc::Command::default();
+        own.cookies = Some("OWN=1".into());
+        let browser = VideoDialog::for_page(
+            PathBuf::from("v"),
+            "https://www.youtube.com/watch?v=Qwfl2M67xCI",
+            own,
+        );
+        assert_eq!(browser.context().cookies.as_deref(), Some("OWN=1"));
+        crate::videolookup::forget_sent();
     }
 
     /// #317: Cloudflare's check in plain words, saying what to try for each kind of cookies had.
